@@ -6,7 +6,7 @@ pub const DAY_MS: i64 = 86_400_000
 /// The most days one report may cover.
 pub const MAX_RANGE_DAYS: i64 = 366
 
-/// How many top pages, referrers and event names a report lists.
+/// How many top pages, referrers, campaigns and event names a report lists.
 pub const TOP_N: u64 = 10
 
 /// An inclusive range of UTC days, as day numbers from 1970-01-01.
@@ -41,13 +41,19 @@ pub struct ReferrerCount {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct CampaignCount {
+    pub campaign: str,
+    pub pageviews: u64,
+}
+
+@derive(std.Json, Eq, Show)
 pub struct EventCount {
     pub name: str,
     pub count: u64,
 }
 
 /// Pageviews in a date range: the total, one count per day (including empty days), and the
-/// most viewed pages and referring hosts, most views first. Custom events are counted apart,
+/// most viewed pages, referring hosts and `utm_campaign` values, most views first. Custom events are counted apart,
 /// by name, most frequent first.
 @derive(std.Json, Eq, Show)
 pub struct Report {
@@ -57,6 +63,7 @@ pub struct Report {
     pub days: Vec<DayCount>,
     pub top_pages: Vec<PageCount>,
     pub top_referrers: Vec<ReferrerCount>,
+    pub top_campaigns: Vec<CampaignCount>,
     pub events: Vec<EventCount>,
 }
 
@@ -128,6 +135,8 @@ pub fn build_report(events: [Event], range: Range) -> Report {
     let page_counts: Map<str, u64> = Map.new()
     let ref_keys: Vec<str> = []
     let ref_counts: Map<str, u64> = Map.new()
+    let campaign_keys: Vec<str> = []
+    let campaign_counts: Map<str, u64> = Map.new()
     let name_keys: Vec<str> = []
     let name_counts: Map<str, u64> = Map.new()
     for e in events {
@@ -142,6 +151,7 @@ pub fn build_report(events: [Event], range: Range) -> Report {
         total += 1
         bump(mut page_keys, mut page_counts, e.path)
         if !e.referrer.is_empty() { bump(mut ref_keys, mut ref_counts, e.referrer) }
+        if !e.utm.campaign.is_empty() { bump(mut campaign_keys, mut campaign_counts, e.utm.campaign) }
     }
     let days: Vec<DayCount> = []
     for i in 0..span {
@@ -155,6 +165,10 @@ pub fn build_report(events: [Event], range: Range) -> Report {
     for (host, n) in top(ref_keys, ref_counts) {
         top_referrers.push(ReferrerCount { referrer: host.clone(), pageviews: n })
     }
+    let top_campaigns: Vec<CampaignCount> = []
+    for (campaign, n) in top(campaign_keys, campaign_counts) {
+        top_campaigns.push(CampaignCount { campaign: campaign.clone(), pageviews: n })
+    }
     let named: Vec<EventCount> = []
     for (name, n) in top(name_keys, name_counts) {
         named.push(EventCount { name: name.clone(), count: n })
@@ -166,6 +180,7 @@ pub fn build_report(events: [Event], range: Range) -> Report {
         days,
         top_pages,
         top_referrers,
+        top_campaigns,
         events: named,
     }
 }
@@ -240,6 +255,16 @@ pub fn render_html(r: Report, token: str) -> str {
         out.push("<table>\n")
         let max: u64 = r.top_referrers[0].pageviews
         for x in r.top_referrers { out.push(bar_row(x.referrer, x.pageviews, max)) }
+        out.push("</table>\n")
+    }
+
+    out.push("<h2>Top campaigns</h2>\n")
+    if r.top_campaigns.is_empty() {
+        out.push("<p class=empty>No UTM campaigns in this range.</p>\n")
+    } else {
+        out.push("<table>\n")
+        let max: u64 = r.top_campaigns[0].pageviews
+        for x in r.top_campaigns { out.push(bar_row(x.campaign, x.pageviews, max)) }
         out.push("</table>\n")
     }
 

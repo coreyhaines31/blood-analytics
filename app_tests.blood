@@ -39,6 +39,8 @@ test "ingest keeps utm parameters and drops the rest of the query" {
         let stored = std.sys.Fs.read_text("/events.tsv")?
         assert stored == "1798286400000\t/sale\t\tnews\temail\twinter\thero\tboots\t\n"
         assert !stored.contains("ada") && !stored.contains("abc")
+        let json = body_text(http.call(.Get, "/api/report"))
+        assert json.contains(r#""top_campaigns":[{"campaign":"winter","pageviews":1}]"#)
     }
 }
 

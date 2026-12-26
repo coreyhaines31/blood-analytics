@@ -56,6 +56,31 @@ test "the report counts only events inside the range" {
     ]
 }
 
+fn from_campaign(day: i64, path: str, campaign: str) -> Event {
+    Event { ts_ms: day * DAY_MS, path: path.clone(), referrer: "", utm: Utm { source: "news", campaign: campaign.clone() } }
+}
+
+test "the report ranks utm campaigns by pageviews" {
+    let events: Vec<Event> = [
+        from_campaign(DEC_24, "/", "spring"),
+        from_campaign(DEC_24, "/sale", "winter"),
+        from_campaign(DEC_24, "/", "winter"),
+        from_campaign(DEC_24 - 1, "/", "spring"),
+        from_campaign(DEC_24 - 1, "/", "spring"),
+        at(DEC_24, 2, "/", ""),
+        // A custom event from a campaign is not a campaign pageview.
+        Event { ts_ms: DEC_24 * DAY_MS, path: "/", referrer: "", utm: Utm { campaign: "spring" }, name: "signup" },
+    ]
+    let r = build_report(events, Range { first_day: DEC_24, last_day: DEC_24 })
+    assert r.pageviews == 4
+    assert r.top_campaigns == [
+        CampaignCount { campaign: "winter", pageviews: 2 },
+        CampaignCount { campaign: "spring", pageviews: 1 },
+    ]
+    let page = render_html(r, "")
+    assert page.contains("<h2>Top campaigns</h2>\n<table>\n<tr><td>winter</td><td class=n>2</td>")
+}
+
 test "the html report escapes stored text" {
     let events: Vec<Event> = [at(DEC_24, 1, "/<script>alert(1)</script>", "")]
     let page = render_html(build_report(events, Range { first_day: DEC_24, last_day: DEC_24 }), "")
