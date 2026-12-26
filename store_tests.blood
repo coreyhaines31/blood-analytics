@@ -1,0 +1,21 @@
+namespace analytics
+
+test "referrer keeps only the host" {
+    assert referrer_host("https://WWW.News.Example.com:443/item?id=1") == "news.example.com"
+    assert referrer_host("http://user@blog.test/a") == "blog.test"
+    assert referrer_host("android-app://com.x") == ""
+    assert referrer_host("") == ""
+}
+
+test "paths drop queries and fragments" {
+    assert clean_path("/pricing?utm_source=x#top") == "/pricing"
+    assert clean_path("pricing") == "/"
+    assert clean_path("/a\tb\nc") == "/abc"
+}
+
+test "store lines round trip and skip junk" {
+    let a = Event { ts_ms: 1_766_793_600_000, path: "/", referrer: "" }
+    let b = Event { ts_ms: 1_766_880_000_000, path: "/blog/hello", referrer: "news.test" }
+    let text: str = "${encode_line(a)}garbage\n12\t/x\n${encode_line(b)}-5\t/y\t\n"
+    assert parse_events(text) == [a, b]
+}
