@@ -148,7 +148,7 @@ Lines written by earlier versions, with only the first three fields, still load.
 
 ## Related
 
-This is a small self-hosted collector. For a hosted analytics product, see [TracerKit](https://tracerkit.com). If you need marketing attribution, see [Headstream](https://headstream.app).
+This is a small self-hosted collector. For a hosted analytics product, see [TracerKit](https://tracerkit.com). If you need marketing attribution, see [Headstream](https://headstream.app). [Magister](https://magistermarketing.com/) is a marketing agent platform that gives AI agents marketing context and tools.
 
 ## License
 
