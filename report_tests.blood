@@ -1,0 +1,64 @@
+namespace analytics
+
+// 2026-12-24 is day 20811 since 1970-01-01.
+const DEC_24: i64 = 20_811
+
+fn at(day: i64, hour: i64, path: str, referrer: str) -> Event {
+    Event { ts_ms: day * DAY_MS + hour * 3_600_000, path: path.clone(), referrer: referrer.clone() }
+}
+
+test "days convert both ways" {
+    assert parse_day("2026-12-24")? == DEC_24
+    assert format_day(DEC_24) == "2026-12-24"
+    assert day_of(DEC_24 * DAY_MS + DAY_MS - 1) == DEC_24
+}
+
+test "the default range is the last 30 days" {
+    let r = resolve_range(.None, .None, DEC_24)?
+    assert r == Range { first_day: DEC_24 - 29, last_day: DEC_24 }
+}
+
+test "bad ranges are refused" {
+    let backwards = try resolve_range(.Some("2026-12-25"), .Some("2026-12-24"), DEC_24)
+    assert backwards.is_err()
+    let garbled = try resolve_range(.Some("12/24/2026"), .None, DEC_24)
+    assert garbled.is_err()
+    let long = try resolve_range(.Some("2024-01-01"), .Some("2026-01-01"), DEC_24)
+    assert long.is_err()
+}
+
+test "the report counts only events inside the range" {
+    let events: Vec<Event> = [
+        at(DEC_24 - 1, 23, "/too-early", ""),
+        at(DEC_24, 0, "/", "news.test"),
+        at(DEC_24, 9, "/pricing", ""),
+        at(DEC_24, 10, "/", "news.test"),
+        at(DEC_24 + 1, 8, "/blog", "search.test"),
+        at(DEC_24 + 1, 9, "/", ""),
+        at(DEC_24 + 2, 0, "/too-late", "news.test"),
+    ]
+    let r = build_report(events, Range { first_day: DEC_24, last_day: DEC_24 + 1 })
+    assert r.from == "2026-12-24" && r.to == "2026-12-25"
+    assert r.pageviews == 5
+    assert r.days == [
+        DayCount { date: "2026-12-24", pageviews: 3 },
+        DayCount { date: "2026-12-25", pageviews: 2 },
+    ]
+    // Most views first; the tie between /blog and /pricing sorts by path.
+    assert r.top_pages == [
+        PageCount { path: "/", pageviews: 3 },
+        PageCount { path: "/blog", pageviews: 1 },
+        PageCount { path: "/pricing", pageviews: 1 },
+    ]
+    assert r.top_referrers == [
+        ReferrerCount { referrer: "news.test", pageviews: 2 },
+        ReferrerCount { referrer: "search.test", pageviews: 1 },
+    ]
+}
+
+test "the html report escapes stored text" {
+    let events: Vec<Event> = [at(DEC_24, 1, "/<script>alert(1)</script>", "")]
+    let page = render_html(build_report(events, Range { first_day: DEC_24, last_day: DEC_24 }), "")
+    assert page.contains("/&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert !page.contains("<script>")
+}
