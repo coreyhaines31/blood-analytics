@@ -6,13 +6,27 @@ pub const MAX_PATH_BYTES: u64 = 512
 /// The longest referrer host kept, in bytes.
 pub const MAX_REFERRER_BYTES: u64 = 253
 
-/// One stored pageview: when it happened (Unix milliseconds, UTC), the page's path, and the
-/// host of the page that linked to it ("" for direct visits).
+/// The longest UTM value kept, in bytes.
+pub const MAX_UTM_BYTES: u64 = 200
+
+/// The campaign parameters of a page's URL; "" when a parameter is absent.
+@derive(Eq, Show)
+pub struct Utm {
+    pub source: str = "",
+    pub medium: str = "",
+    pub campaign: str = "",
+    pub content: str = "",
+    pub term: str = "",
+}
+
+/// One stored pageview: when it happened (Unix milliseconds, UTC), the page's path, the host
+/// of the page that linked to it ("" for direct visits), and the page URL's UTM parameters.
 @derive(Eq, Show)
 pub struct Event {
     pub ts_ms: i64,
     pub path: str,
     pub referrer: str,
+    pub utm: Utm = Utm {},
 }
 
 /// Drops control characters (which include the tab and newline the store uses as separators)
@@ -37,6 +51,28 @@ pub fn clean_path(raw: str) -> str {
     let cut: u64 = std.num.min<u64>(q, h)
     let path: str = clean_field(raw[0..cut], MAX_PATH_BYTES)
     if path.starts_with("/") { path } else { "/" }
+}
+
+/// The `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term` values in the
+/// query string of `raw`, such as `/pricing?utm_source=news&ref=x`. Other parameters are ignored.
+pub fn utm_from(raw: str) -> Utm {
+    let end: u64 = raw.len()
+    let h: u64 = raw.find("#") ?? end
+    let q: u64 = raw.find("?") ?? end
+    if q >= h { return Utm {} }
+    let pairs: Vec<(str, str)> = http.Form.parse(raw[q + 1..h])
+    Utm {
+        source: utm_value(pairs, "utm_source"),
+        medium: utm_value(pairs, "utm_medium"),
+        campaign: utm_value(pairs, "utm_campaign"),
+        content: utm_value(pairs, "utm_content"),
+        term: utm_value(pairs, "utm_term"),
+    }
+}
+
+priv fn utm_value(pairs: [(str, str)], key: str) -> str {
+    let v: str = http.Form.get_cloned(pairs, key) ?? ""
+    clean_field(v.trim(), MAX_UTM_BYTES)
 }
 
 /// The host of a referrer URL such as `https://news.example.com/item?id=1`, lowercased and
@@ -72,9 +108,16 @@ pub fn referrer_host(raw: str) -> str {
     if bare.len() > MAX_REFERRER_BYTES { "" } else { bare }
 }
 
-/// The store's line for `e`: `ts_ms<TAB>path<TAB>referrer<LF>`.
+/// The fewest and most tab-separated fields a store line has. Lines written before a field
+/// was added have fewer; the missing trailing fields read as "".
+priv const MIN_FIELDS: u64 = 3
+priv const MAX_FIELDS: u64 = 8
+
+/// The store's line for `e`:
+/// `ts_ms<TAB>path<TAB>referrer<TAB>utm_source<TAB>utm_medium<TAB>utm_campaign<TAB>utm_content<TAB>utm_term<LF>`.
 pub fn encode_line(e: Event) -> str {
-    "${e.ts_ms}\t${e.path}\t${e.referrer}\n"
+    let u = e.utm
+    "${e.ts_ms}\t${e.path}\t${e.referrer}\t${u.source}\t${u.medium}\t${u.campaign}\t${u.content}\t${u.term}\n"
 }
 
 /// The events in a store file's text, in file order. Lines that do not parse (for example a
@@ -83,10 +126,21 @@ pub fn parse_events(text: str) -> Vec<Event> {
     let out: Vec<Event> = []
     for line in text.lines() {
         let parts: Vec<str> = line.split("\t")
-        if parts.len() != 3 { continue }
+        if parts.len() < MIN_FIELDS || parts.len() > MAX_FIELDS { continue }
         let ts: i64 = std.num.parse_i64(parts[0]) ?? -1
         if ts < 0 || !parts[1].starts_with("/") { continue }
-        out.push(Event { ts_ms: ts, path: parts[1].clone(), referrer: parts[2].clone() })
+        out.push(Event {
+            ts_ms: ts,
+            path: parts[1].clone(),
+            referrer: parts[2].clone(),
+            utm: Utm {
+                source: parts.get_cloned(3) ?? "",
+                medium: parts.get_cloned(4) ?? "",
+                campaign: parts.get_cloned(5) ?? "",
+                content: parts.get_cloned(6) ?? "",
+                term: parts.get_cloned(7) ?? "",
+            },
+        })
     }
     out
 }

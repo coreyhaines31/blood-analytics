@@ -28,7 +28,17 @@ test "ingest stores a cleaned pageview" {
         let late = http.call(.Post, "/e", "", r#"{"p":"/","t":5}"#)
         assert late.status == 204
         let stored = std.sys.Fs.read_text("/events.tsv")?
-        assert stored == "1798286399000\t/pricing\tnews.test\n1798286400000\t/\t\n"
+        assert stored == "1798286399000\t/pricing\tnews.test\tmail\t\t\t\t\n1798286400000\t/\t\t\t\t\t\t\n"
+    }
+}
+
+test "ingest keeps utm parameters and drops the rest of the query" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        let beacon = r#"{"p":"/sale?email=ada%40example.com&utm_source=news&utm_medium=email&utm_campaign=winter&utm_content=hero&utm_term=boots&gclid=abc"}"#
+        assert http.call(.Post, "/e", "", beacon).status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored == "1798286400000\t/sale\t\tnews\temail\twinter\thero\tboots\n"
+        assert !stored.contains("ada") && !stored.contains("abc")
     }
 }
 

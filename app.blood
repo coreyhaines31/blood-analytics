@@ -10,13 +10,20 @@ pub const MAX_CLOCK_SKEW_MS: i64 = 86_400_000
 /// The script a site includes with `<script defer src="https://stats.example.com/a.js"></script>`.
 /// It posts the path and the referrer of each page view to `/e` on the server it was loaded
 /// from, including `history.pushState` navigations. It sets no cookies and stores nothing in
-/// the browser. Referrers from the same site are sent as "".
+/// the browser. Referrers from the same site are sent as "". Of the page's query string, only
+/// the UTM parameters are sent.
 pub const SNIPPET: str = r#"(function () {
   var s = document.currentScript;
   if (!s) return;
   var url = new URL(s.src).origin + "/e";
+  var keys = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
   var last = null;
   var first = true;
+  function utm() {
+    var q = new URLSearchParams(location.search), out = [];
+    keys.forEach(function (k) { var v = q.get(k); if (v) out.push(k + "=" + encodeURIComponent(v)); });
+    return out.length ? "?" + out.join("&") : "";
+  }
   function send() {
     var p = location.pathname;
     if (p === last) return;
@@ -24,7 +31,7 @@ pub const SNIPPET: str = r#"(function () {
     var r = first ? document.referrer : "";
     first = false;
     try { if (r && new URL(r).host === location.host) r = ""; } catch (e) { r = ""; }
-    var body = JSON.stringify({ p: p, r: r, t: Date.now() });
+    var body = JSON.stringify({ p: p + utm(), r: r, t: Date.now() });
     if (navigator.sendBeacon && navigator.sendBeacon(url, body)) return;
     fetch(url, { method: "POST", body: body, keepalive: true, mode: "no-cors" });
   }
@@ -54,7 +61,7 @@ pub struct Beacon {
 pub fn event_from(b: Beacon, now_ms: i64) -> Event {
     let skew: i64 = if b.t > now_ms { b.t - now_ms } else { now_ms - b.t }
     let ts: i64 = if b.t > 0 && skew <= MAX_CLOCK_SKEW_MS { b.t } else { now_ms }
-    Event { ts_ms: ts, path: clean_path(b.p), referrer: referrer_host(b.r) }
+    Event { ts_ms: ts, path: clean_path(b.p), referrer: referrer_host(b.r), utm: utm_from(b.p) }
 }
 
 @derive(std.Json)
