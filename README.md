@@ -1,6 +1,6 @@
 # blood-analytics
 
-A tiny self-hosted pageview collector, written in [Blood](https://github.com/anomalyco/blood). One small binary serves a JavaScript snippet, stores pageviews in a local file, and shows a report of pageviews, top pages and top referrers for any date range, as JSON or a plain HTML page.
+A tiny self-hosted pageview collector, written in [Blood](https://github.com/anomalyco/blood). One small binary serves a JavaScript snippet, stores pageviews and named custom events in a local file, and shows a report of pageviews, top pages, top referrers, top UTM campaigns and event counts for any date range, as JSON or a plain HTML page.
 
 It is an open-source marketing primitive in the spirit of TracerKit: no accounts, no hosted service, no database, no third-party scripts.
 
@@ -9,12 +9,12 @@ It is an open-source marketing primitive in the spirit of TracerKit: no accounts
 
 ## What it collects, and what it doesn't
 
-Each pageview stores three things: the time, the page's path, and the host of the referring site.
+Each pageview stores the time, the page's path, the host of the referring site, and the page URL's UTM parameters (`utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term`). A custom event also stores its name.
 
 - **No cookies.** The server never sends `Set-Cookie`, and the snippet uses no cookies, `localStorage` or `sessionStorage`.
-- **No query strings.** `/pricing?email=ada@example.com` is stored as `/pricing`.
+- **No query strings beyond UTM parameters.** `/pricing?email=ada@example.com&utm_source=news` is stored as `/pricing` with `utm_source` `news`. The snippet sends only the UTM parameters, and the server drops any other parameter it receives.
 - **No full referrer URLs.** `https://news.ycombinator.com/item?id=1` is stored as `news.ycombinator.com`. Links within your own site count as direct visits.
-- **No IP addresses or user agents.** Nothing identifies a visitor, so there are no unique-visitor counts.
+- **No IP addresses or user agents.** The server reads the `User-Agent` header only to drop bots, and never stores it. Nothing identifies a visitor, so there are no unique-visitor counts.
 - **Nothing leaves your server.** The binary makes no outbound requests.
 
 ## Build
@@ -60,6 +60,14 @@ The server stops cleanly on Ctrl-C or `SIGTERM`. It speaks plain HTTP, so put it
 
 The snippet sends one pageview when the page loads and one for each `history.pushState` or back/forward navigation, so single-page apps work too. It posts to `/e` on the server it was loaded from, using `navigator.sendBeacon`.
 
+To record a custom event, such as a signup or a download, call `bloodAnalytics.track` with its name:
+
+```html
+<button onclick="bloodAnalytics.track('signup')">Sign up</button>
+```
+
+A server can record one without the snippet: `POST /e` with `{"n": "signup", "p": "/pricing"}`. Event names are kept up to 64 bytes. Events count separately from pageviews.
+
 ## Read the report
 
 - **HTML:** open `https://stats.example.com/report`. Pick a range with the date fields.
@@ -82,11 +90,17 @@ The snippet sends one pageview when the page loads and one for each `history.pus
   ],
   "top_referrers": [
     { "referrer": "news.ycombinator.com", "pageviews": 1 }
+  ],
+  "top_campaigns": [
+    { "campaign": "winter-sale", "pageviews": 1 }
+  ],
+  "events": [
+    { "name": "signup", "count": 2 }
   ]
 }
 ```
 
-Top pages and top referrers list up to 10 entries each.
+Top pages, referrers and campaigns list up to 10 entries each, counting pageviews only. `top_campaigns` groups pageviews by `utm_campaign`. `events` lists up to 10 custom event names, most frequent first.
 
 If `ANALYTICS_REPORT_TOKEN` is set, send the token as `Authorization: Bearer <token>` or add `?token=<token>` to the report URL. Ingest stays open so any page can report a view. Without a token, anyone who can reach the server can read the reports.
 
@@ -95,28 +109,31 @@ If `ANALYTICS_REPORT_TOKEN` is set, send the token as `Authorization: Bearer <to
 | Method and path | What it does |
 |---|---|
 | `GET /a.js` | The snippet |
-| `POST /e` | Stores one pageview. Body: `{"p": "/path", "r": "referrer URL", "t": unix_ms}`; `r` and `t` are optional. Answers `204` |
+| `POST /e` | Stores one pageview, or a custom event when `n` is set. Body: `{"p": "/path?utm_source=x", "r": "referrer URL", "t": unix_ms, "n": "signup"}`; `r`, `t` and `n` are optional. Answers `204` |
 | `GET /api/report` | The report as JSON |
 | `GET /report` | The report as an HTML page |
 | `GET /` | Redirects to `/report` |
 
 The server keeps the browser's timestamp when it is within a day of its own clock, and uses its own time otherwise.
 
+`POST /e` also answers `204`, but stores nothing, when the `User-Agent` contains `bot`, `spider`, `crawl`, `slurp`, `curl`, `wget`, `python-requests`, `python-urllib`, `go-http-client` or `scrapy`, ignoring case.
+
 ## Storage
 
-Events go to one append-only, tab-separated file, one line per pageview:
+Events go to one append-only, tab-separated file, one line per pageview or custom event. The fields are the time, path, referrer host, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term` and event name (empty for a pageview):
 
 ```text
-1798310186007	/pricing	news.ycombinator.com
+1798310186007	/pricing	news.ycombinator.com	news	email	winter-sale			
+1798310190112	/pricing							signup
 ```
 
-Back it up by copying the file. Delete lines to delete data. Lines that don't parse are skipped.
+Lines written by earlier versions, with only the first three fields, still load. Back it up by copying the file. Delete lines to delete data. Lines that don't parse are skipped.
 
 ## Limits of v1
 
 - Each report reads the whole event file, which is fine for small and medium sites (a million pageviews is roughly 50 MB).
 - Days are UTC.
-- There is no bot filtering beyond the fact that most bots don't run JavaScript.
+- Bot filtering matches a short list of User-Agent markers. Bots that pretend to be browsers still count, though most bots don't run JavaScript.
 - One process writes the file; don't run two servers on the same file.
 
 ## Code
@@ -128,6 +145,10 @@ Back it up by copying the file. Delete lines to delete data. Lines that don't pa
 | `store.blood` | Cleaning, encoding and appending events |
 | `report.blood` | Date ranges, counting, and the HTML page |
 | `*_tests.blood` | Tests, run with `blood test` |
+
+## Related
+
+This is a small self-hosted collector. For a hosted analytics product, see [TracerKit](https://tracerkit.com). If you need marketing attribution, see [Headstream](https://headstream.app).
 
 ## License
 
