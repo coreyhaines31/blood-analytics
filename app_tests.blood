@@ -42,6 +42,32 @@ test "ingest keeps utm parameters and drops the rest of the query" {
     }
 }
 
+test "user agents of crawlers and http tools look like bots" {
+    assert looks_like_bot("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+    assert looks_like_bot("Mozilla/5.0 (compatible; YandexSpider/3.0)")
+    assert looks_like_bot("CCBot/2.0 (https://commoncrawl.org/faq/)")
+    assert looks_like_bot("Mozilla/5.0 (compatible; Yahoo! Slurp)")
+    assert looks_like_bot("curl/8.5.0")
+    assert looks_like_bot("Wget/1.21.4")
+    assert looks_like_bot("python-requests/2.31.0")
+    assert !looks_like_bot("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15")
+    assert !looks_like_bot("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0")
+    assert !looks_like_bot("")
+}
+
+test "ingest ignores bots and never stores the user agent" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        let bot = http.call(.Post, "/e", "User-Agent: Mozilla/5.0 (compatible; bingbot/2.0)", r#"{"p":"/bot"}"#)
+        assert bot.status == 204
+        assert http.call(.Post, "/e", "User-Agent: python-requests/2.31.0", r#"{"p":"/script"}"#).status == 204
+        assert !std.sys.Fs.exists("/events.tsv")?
+        let browser = "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0"
+        assert http.call(.Post, "/e", browser, r#"{"p":"/human"}"#).status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored == "1798286400000\t/human\t\t\t\t\t\t\n"
+    }
+}
+
 test "ingest refuses bodies that are not pageviews" {
     provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
         assert http.call(.Post, "/e", "", "not json").status == 400

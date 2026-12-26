@@ -64,6 +64,17 @@ pub fn event_from(b: Beacon, now_ms: i64) -> Event {
     Event { ts_ms: ts, path: clean_path(b.p), referrer: referrer_host(b.r), utm: utm_from(b.p) }
 }
 
+/// Whether a User-Agent looks like a crawler, bot or scripted HTTP client rather than a
+/// browser: it contains, ignoring case, a piece that common crawlers and HTTP tools send.
+pub fn looks_like_bot(user_agent: str) -> bool {
+    let ua: str = std.text.ascii_lower_str(user_agent)
+    let markers: Vec<str> = ["bot", "spider", "crawl", "slurp", "curl", "wget", "python-requests", "python-urllib", "go-http-client", "scrapy"]
+    for m in markers {
+        if ua.contains(m) { return true }
+    }
+    false
+}
+
 @derive(std.Json)
 priv struct ErrorBody {
     error: str,
@@ -106,6 +117,10 @@ pub layer Collector(move cfg: Config): http.App needs { std.sys.Fs, std.sys.Cloc
             1 => {
                 let body: [u8] = req.body_bytes()
                 if body.len() > MAX_BEACON_BYTES { return http.Response.status(413) }
+                // Bots get the same answer as browsers, but nothing is stored, the user agent included.
+                if looks_like_bot(req.header("user-agent") ?? "") {
+                    return http.Response.no_content().with_header("cache-control", "no-store")
+                }
                 let text: str = std.text.from_utf8_slice(body) ?? ""
                 let beacon: Beacon = std.json.decode<Beacon>(text) catch {
                     std.json.Bad { .. } => return error_json(400, "expected JSON like {\"p\":\"/pricing\",\"r\":\"\"}"),
