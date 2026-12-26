@@ -1,0 +1,287 @@
+namespace analytics
+
+/// Milliseconds in one UTC day.
+pub const DAY_MS: i64 = 86_400_000
+
+/// The most days one report may cover.
+pub const MAX_RANGE_DAYS: i64 = 366
+
+/// How many top pages, referrers, campaigns and event names a report lists.
+pub const TOP_N: u64 = 10
+
+/// An inclusive range of UTC days, as day numbers from 1970-01-01.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub first_day: i64,
+    pub last_day: i64,
+}
+
+/// Why a requested date range was refused.
+@derive(Eq, Show)
+pub struct BadRange {
+    pub reason: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DayCount {
+    pub date: str,
+    pub pageviews: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PageCount {
+    pub path: str,
+    pub pageviews: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReferrerCount {
+    pub referrer: str,
+    pub pageviews: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CampaignCount {
+    pub campaign: str,
+    pub pageviews: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EventCount {
+    pub name: str,
+    pub count: u64,
+}
+
+/// Pageviews in a date range: the total, one count per day (including empty days), and the
+/// most viewed pages, referring hosts and `utm_campaign` values, most views first. Custom events are counted apart,
+/// by name, most frequent first.
+@derive(std.Json, Eq, Show)
+pub struct Report {
+    pub from: str,
+    pub to: str,
+    pub pageviews: u64,
+    pub days: Vec<DayCount>,
+    pub top_pages: Vec<PageCount>,
+    pub top_referrers: Vec<ReferrerCount>,
+    pub top_campaigns: Vec<CampaignCount>,
+    pub events: Vec<EventCount>,
+}
+
+/// The UTC day number of a Unix millisecond timestamp.
+pub fn day_of(ts_ms: i64) -> i64 {
+    if ts_ms >= 0 { ts_ms / DAY_MS } else { (ts_ms - DAY_MS + 1) / DAY_MS }
+}
+
+/// `YYYY-MM-DD` for a UTC day number.
+pub fn format_day(day: i64) -> str {
+    std.time.format_date(std.time.civil_from_days(day))
+}
+
+/// The UTC day number of a `YYYY-MM-DD` date.
+pub fn parse_day(s: str) -> i64 fails { BadRange } {
+    let d: std.time.Date = std.time.parse_date(s) catch {
+        _ => fail BadRange { reason: "dates must look like 2026-12-26" },
+    }
+    std.time.days_from_civil(d)
+}
+
+/// The range a report covers. A missing `to` is `today`; a missing `from` is 29 days before
+/// `to`, so the default is the last 30 days. Fails when `from` is after `to` or the range is
+/// longer than [[MAX_RANGE_DAYS]].
+pub fn resolve_range(from: Option<str>, to: Option<str>, today: i64) -> Range fails { BadRange } {
+    let last: i64 = if to is .Some(t) { parse_day(t)? } else { today }
+    let first: i64 = if from is .Some(f) { parse_day(f)? } else { last - 29 }
+    if first > last { fail BadRange { reason: "from must not be after to" } }
+    if last - first + 1 > MAX_RANGE_DAYS { fail BadRange { reason: "a report covers at most 366 days" } }
+    Range { first_day: first, last_day: last }
+}
+
+/// Adds one view of `key` to `counts`, keeping keys in first-seen order.
+priv fn bump(mut keys: Vec<str>, mut counts: Map<str, u64>, key: str) {
+    if counts.lookup(key) is .Some(n) {
+        counts.insert(key.clone(), n + 1)
+    } else {
+        keys.push(key.clone())
+        counts.insert(key.clone(), 1)
+    }
+}
+
+/// The `TOP_N` keys with the most views, most first; ties sort by key so reports are stable.
+priv fn top(keys: Vec<str>, counts: Map<str, u64>) -> Vec<(str, u64)> {
+    let all: Vec<(str, u64)> = []
+    for k in keys {
+        all.push((k.clone(), counts.lookup(k) ?? 0))
+    }
+    all.sort_by { a, b =>
+        if a.1 != b.1 {
+            if a.1 > b.1 { Ordering.Less } else { Ordering.Greater }
+        } else if a.0 < b.0 {
+            Ordering.Less
+        } else if a.0 > b.0 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    if all.len() > TOP_N { all.slice(0, TOP_N) } else { all }
+}
+
+/// Counts the events that fall inside `range`.
+pub fn build_report(events: [Event], range: Range) -> Report {
+    let span: u64 = (range.last_day - range.first_day + 1).to_u64()
+    let per_day: Vec<u64> = Vec.filled<u64>(span, 0)
+    let total: u64 = 0
+    let page_keys: Vec<str> = []
+    let page_counts: Map<str, u64> = Map.new()
+    let ref_keys: Vec<str> = []
+    let ref_counts: Map<str, u64> = Map.new()
+    let campaign_keys: Vec<str> = []
+    let campaign_counts: Map<str, u64> = Map.new()
+    let name_keys: Vec<str> = []
+    let name_counts: Map<str, u64> = Map.new()
+    for e in events {
+        let day: i64 = day_of(e.ts_ms)
+        if day < range.first_day || day > range.last_day { continue }
+        if !e.name.is_empty() {
+            bump(mut name_keys, mut name_counts, e.name)
+            continue
+        }
+        let i: u64 = (day - range.first_day).to_u64()
+        per_day[i] = per_day[i] + 1
+        total += 1
+        bump(mut page_keys, mut page_counts, e.path)
+        if !e.referrer.is_empty() { bump(mut ref_keys, mut ref_counts, e.referrer) }
+        if !e.utm.campaign.is_empty() { bump(mut campaign_keys, mut campaign_counts, e.utm.campaign) }
+    }
+    let days: Vec<DayCount> = []
+    for i in 0..span {
+        days.push(DayCount { date: format_day(range.first_day + i.to_i64()), pageviews: per_day[i] })
+    }
+    let top_pages: Vec<PageCount> = []
+    for (path, n) in top(page_keys, page_counts) {
+        top_pages.push(PageCount { path: path.clone(), pageviews: n })
+    }
+    let top_referrers: Vec<ReferrerCount> = []
+    for (host, n) in top(ref_keys, ref_counts) {
+        top_referrers.push(ReferrerCount { referrer: host.clone(), pageviews: n })
+    }
+    let top_campaigns: Vec<CampaignCount> = []
+    for (campaign, n) in top(campaign_keys, campaign_counts) {
+        top_campaigns.push(CampaignCount { campaign: campaign.clone(), pageviews: n })
+    }
+    let named: Vec<EventCount> = []
+    for (name, n) in top(name_keys, name_counts) {
+        named.push(EventCount { name: name.clone(), count: n })
+    }
+    Report {
+        from: format_day(range.first_day),
+        to: format_day(range.last_day),
+        pageviews: total,
+        days,
+        top_pages,
+        top_referrers,
+        top_campaigns,
+        events: named,
+    }
+}
+
+/// `s` with `&`, `<`, `>`, `"` and `'` escaped for HTML text and attribute values.
+pub fn escape_html(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if c == '&' {
+            out.push("&amp;")
+        } else if c == '<' {
+            out.push("&lt;")
+        } else if c == '>' {
+            out.push("&gt;")
+        } else if c == '"' {
+            out.push("&quot;")
+        } else if c == '\'' {
+            out.push("&#39;")
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+/// One table row with a proportional bar; `max` is the largest count in the table.
+priv fn bar_row(label: str, n: u64, max: u64) -> str {
+    let pct: u64 = if max == 0 { 0 } else { n * 100 / max }
+    "<tr><td>${escape_html(label)}</td><td class=n>$n</td><td class=bar><span style=\"width:$pct%\"></span></td></tr>\n"
+}
+
+/// The report as a self-contained HTML page with a date picker form. It loads no scripts,
+/// fonts or images. A non-empty `token` is carried into the form and the JSON link.
+pub fn render_html(r: Report, token: str) -> str {
+    let token_query: str = ""
+    if !token.is_empty() {
+        token_query.push("&token=")
+        std.url.encode_component(mut token_query, token)
+    }
+    let out: str = ""
+    out.push("<!doctype html>\n<html lang=en><head><meta charset=utf-8>")
+    out.push("<meta name=viewport content=\"width=device-width,initial-scale=1\">")
+    out.push("<title>Pageviews ${r.from} to ${r.to}</title><style>")
+    out.push("body{font:15px/1.5 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#1d1d1f}")
+    out.push("h1{font-size:1.4rem}h2{font-size:1.05rem;margin-top:2rem}table{width:100%;border-collapse:collapse}")
+    out.push("td{padding:.25rem .5rem;border-bottom:1px solid #eee;vertical-align:middle}td.n{text-align:right;width:5rem}")
+    out.push("td.bar{width:40%}td.bar span{display:block;height:.6rem;background:#c0392b;border-radius:2px}")
+    out.push(".total{font-size:2rem;font-weight:600}form{display:flex;gap:.5rem;align-items:end;flex-wrap:wrap}")
+    out.push("label{display:flex;flex-direction:column;font-size:.85rem}.empty{color:#888}")
+    out.push("</style></head><body>\n<h1>Pageviews</h1>\n")
+    out.push("<form method=get action=\"\"><label>From<input type=date name=from value=\"${escape_html(r.from)}\"></label>")
+    out.push("<label>To<input type=date name=to value=\"${escape_html(r.to)}\"></label>")
+    if !token.is_empty() { out.push("<input type=hidden name=token value=\"${escape_html(token)}\">") }
+    out.push("<button>Show</button>")
+    out.push(" <a href=\"api/report?from=${r.from}&amp;to=${r.to}${escape_html(token_query)}\">JSON</a></form>\n")
+    out.push("<p><span class=total>${r.pageviews}</span> pageviews from ${r.from} to ${r.to} (UTC)</p>\n")
+
+    out.push("<h2>Top pages</h2>\n")
+    if r.top_pages.is_empty() {
+        out.push("<p class=empty>No pageviews in this range.</p>\n")
+    } else {
+        out.push("<table>\n")
+        let max: u64 = r.top_pages[0].pageviews
+        for p in r.top_pages { out.push(bar_row(p.path, p.pageviews, max)) }
+        out.push("</table>\n")
+    }
+
+    out.push("<h2>Top referrers</h2>\n")
+    if r.top_referrers.is_empty() {
+        out.push("<p class=empty>No referrers in this range.</p>\n")
+    } else {
+        out.push("<table>\n")
+        let max: u64 = r.top_referrers[0].pageviews
+        for x in r.top_referrers { out.push(bar_row(x.referrer, x.pageviews, max)) }
+        out.push("</table>\n")
+    }
+
+    out.push("<h2>Top campaigns</h2>\n")
+    if r.top_campaigns.is_empty() {
+        out.push("<p class=empty>No UTM campaigns in this range.</p>\n")
+    } else {
+        out.push("<table>\n")
+        let max: u64 = r.top_campaigns[0].pageviews
+        for x in r.top_campaigns { out.push(bar_row(x.campaign, x.pageviews, max)) }
+        out.push("</table>\n")
+    }
+
+    out.push("<h2>Events</h2>\n")
+    if r.events.is_empty() {
+        out.push("<p class=empty>No custom events in this range.</p>\n")
+    } else {
+        out.push("<table>\n")
+        let max: u64 = r.events[0].count
+        for x in r.events { out.push(bar_row(x.name, x.count, max)) }
+        out.push("</table>\n")
+    }
+
+    out.push("<h2>By day</h2>\n<table>\n")
+    let max_day: u64 = 0
+    for d in r.days { if d.pageviews > max_day { max_day = d.pageviews } }
+    for d in r.days { out.push(bar_row(d.date, d.pageviews, max_day)) }
+    out.push("</table>\n</body></html>\n")
+    out
+}

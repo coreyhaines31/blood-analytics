@@ -1,0 +1,166 @@
+namespace analytics
+
+/// The longest path kept, in bytes. Longer paths are cut at a character boundary.
+pub const MAX_PATH_BYTES: u64 = 512
+
+/// The longest referrer host kept, in bytes.
+pub const MAX_REFERRER_BYTES: u64 = 253
+
+/// The longest UTM value kept, in bytes.
+pub const MAX_UTM_BYTES: u64 = 200
+
+/// The campaign parameters of a page's URL; "" when a parameter is absent.
+@derive(Eq, Show)
+pub struct Utm {
+    pub source: str = "",
+    pub medium: str = "",
+    pub campaign: str = "",
+    pub content: str = "",
+    pub term: str = "",
+}
+
+/// The longest custom event name kept, in bytes.
+pub const MAX_EVENT_NAME_BYTES: u64 = 64
+
+/// One stored event: when it happened (Unix milliseconds, UTC), the page's path, the host of
+/// the page that linked to it ("" for direct visits), the page URL's UTM parameters, and the
+/// name of a custom event such as "signup" ("" for a pageview).
+@derive(Eq, Show)
+pub struct Event {
+    pub ts_ms: i64,
+    pub path: str,
+    pub referrer: str,
+    pub utm: Utm = Utm {},
+    pub name: str = "",
+}
+
+/// Drops control characters (which include the tab and newline the store uses as separators)
+/// and cuts `s` to at most `max` bytes without splitting a character.
+pub fn clean_field(s: str, max: u64) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if c < 32 || c == 127 { continue }
+        let one: str = std.text.from_scalar(c)
+        if out.len() + one.len() > max { break }
+        out.push(one)
+    }
+    out
+}
+
+/// The path to store for a reported page: the part before any `?` or `#`, or `/` when the
+/// result would not start with `/`. Query strings are dropped so they never store personal data.
+pub fn clean_path(raw: str) -> str {
+    let end: u64 = raw.len()
+    let q: u64 = raw.find("?") ?? end
+    let h: u64 = raw.find("#") ?? end
+    let cut: u64 = std.num.min<u64>(q, h)
+    let path: str = clean_field(raw[0..cut], MAX_PATH_BYTES)
+    if path.starts_with("/") { path } else { "/" }
+}
+
+/// The `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term` values in the
+/// query string of `raw`, such as `/pricing?utm_source=news&ref=x`. Other parameters are ignored.
+pub fn utm_from(raw: str) -> Utm {
+    let end: u64 = raw.len()
+    let h: u64 = raw.find("#") ?? end
+    let q: u64 = raw.find("?") ?? end
+    if q >= h { return Utm {} }
+    let pairs: Vec<(str, str)> = http.Form.parse(raw[q + 1..h])
+    Utm {
+        source: utm_value(pairs, "utm_source"),
+        medium: utm_value(pairs, "utm_medium"),
+        campaign: utm_value(pairs, "utm_campaign"),
+        content: utm_value(pairs, "utm_content"),
+        term: utm_value(pairs, "utm_term"),
+    }
+}
+
+priv fn utm_value(pairs: [(str, str)], key: str) -> str {
+    let v: str = http.Form.get_cloned(pairs, key) ?? ""
+    clean_field(v.trim(), MAX_UTM_BYTES)
+}
+
+/// The host of a referrer URL such as `https://news.example.com/item?id=1`, lowercased and
+/// without `www.`, port, user info, path or query. Anything that is not an `http(s)` URL gives "".
+pub fn referrer_host(raw: str) -> str {
+    let s: str = raw.trim()
+    let rest: str = if s.starts_with("https://") {
+        s[8..s.len()]
+    } else if s.starts_with("http://") {
+        s[7..s.len()]
+    } else {
+        return ""
+    }
+    let end: u64 = rest.len()
+    let cut: u64 = std.num.min<u64>(std.num.min<u64>(rest.find("/") ?? end, rest.find("?") ?? end), rest.find("#") ?? end)
+    let authority: str = rest[0..cut]
+    let at: u64 = authority.find("@") ?? std.u64.MAX
+    let host_port: str = if at == std.u64.MAX { authority } else { authority[at + 1..authority.len()] }
+    let colon: u64 = host_port.find(":") ?? host_port.len()
+    let host: str = host_port[0..colon]
+    let lower: str = ""
+    for i in 0..host.len() {
+        let b: u8 = host.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            lower.push_byte(b + 32)
+        } else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' {
+            lower.push_byte(b)
+        } else {
+            return ""
+        }
+    }
+    let bare: str = if lower.starts_with("www.") { lower[4..lower.len()].clone() } else { lower }
+    if bare.len() > MAX_REFERRER_BYTES { "" } else { bare }
+}
+
+/// The fewest and most tab-separated fields a store line has. Lines written before a field
+/// was added have fewer; the missing trailing fields read as "".
+priv const MIN_FIELDS: u64 = 3
+priv const MAX_FIELDS: u64 = 9
+
+/// The store's line for `e`:
+/// `ts_ms<TAB>path<TAB>referrer<TAB>utm_source<TAB>utm_medium<TAB>utm_campaign<TAB>utm_content<TAB>utm_term<TAB>name<LF>`.
+pub fn encode_line(e: Event) -> str {
+    let u = e.utm
+    "${e.ts_ms}\t${e.path}\t${e.referrer}\t${u.source}\t${u.medium}\t${u.campaign}\t${u.content}\t${u.term}\t${e.name}\n"
+}
+
+/// The events in a store file's text, in file order. Lines that do not parse (for example a
+/// line cut short by a crash) are skipped.
+pub fn parse_events(text: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for line in text.lines() {
+        let parts: Vec<str> = line.split("\t")
+        if parts.len() < MIN_FIELDS || parts.len() > MAX_FIELDS { continue }
+        let ts: i64 = std.num.parse_i64(parts[0]) ?? -1
+        if ts < 0 || !parts[1].starts_with("/") { continue }
+        out.push(Event {
+            ts_ms: ts,
+            path: parts[1].clone(),
+            referrer: parts[2].clone(),
+            utm: Utm {
+                source: parts.get_cloned(3) ?? "",
+                medium: parts.get_cloned(4) ?? "",
+                campaign: parts.get_cloned(5) ?? "",
+                content: parts.get_cloned(6) ?? "",
+                term: parts.get_cloned(7) ?? "",
+            },
+            name: parts.get_cloned(8) ?? "",
+        })
+    }
+    out
+}
+
+/// Appends `e` to the store file at `path`, creating the file when it is missing.
+pub fn append_event(path: str, e: Event) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(encode_line(e)))?
+}
+
+/// Every event in the store file at `path`; a missing file holds none. Fails `Malformed` when
+/// the file is not UTF-8 text.
+pub fn load_events(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(path)? { return [] }
+    parse_events(std.sys.Fs.read_text(path)?)
+}

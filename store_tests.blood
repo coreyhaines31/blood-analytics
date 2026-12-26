@@ -1,0 +1,39 @@
+namespace analytics
+
+test "referrer keeps only the host" {
+    assert referrer_host("https://WWW.News.Example.com:443/item?id=1") == "news.example.com"
+    assert referrer_host("http://user@blog.test/a") == "blog.test"
+    assert referrer_host("android-app://com.x") == ""
+    assert referrer_host("") == ""
+}
+
+test "paths drop queries and fragments" {
+    assert clean_path("/pricing?utm_source=x#top") == "/pricing"
+    assert clean_path("pricing") == "/"
+    assert clean_path("/a\tb\nc") == "/abc"
+}
+
+test "utm values come from the query and nothing else does" {
+    let u = utm_from("/p?ref=x&utm_source=News+Letter&utm_medium=email&utm_campaign=%E2%9C%93%20winter&utm_term=a%09b#utm_content=no")
+    assert u == Utm { source: "News Letter", medium: "email", campaign: "✓ winter", content: "", term: "ab" }
+    assert utm_from("/p#x?utm_source=hash") == Utm {}
+    assert utm_from("/p?email=ada@example.com") == Utm {}
+}
+
+test "store lines round trip and skip junk" {
+    let a = Event { ts_ms: 1_766_793_600_000, path: "/", referrer: "" }
+    let b = Event {
+        ts_ms: 1_766_880_000_000,
+        path: "/blog/hello",
+        referrer: "news.test",
+        utm: Utm { source: "news", medium: "", campaign: "winter", content: "", term: "boots" },
+    }
+    let c = Event { ts_ms: 1_766_880_000_001, path: "/pricing", referrer: "", name: "signup" }
+    let text: str = "${encode_line(a)}garbage\n12\t/x\n${encode_line(b)}-5\t/y\t\n1\t/\t\t\t\t\t\t\t\t\textra\n${encode_line(c)}"
+    assert parse_events(text) == [a, b, c]
+}
+
+test "lines written before utm columns still load" {
+    let old: str = "1766793600000\t/pricing\tnews.test\n"
+    assert parse_events(old) == [Event { ts_ms: 1_766_793_600_000, path: "/pricing", referrer: "news.test" }]
+}

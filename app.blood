@@ -1,0 +1,176 @@
+namespace analytics
+
+/// The largest pageview body accepted, in bytes.
+pub const MAX_BEACON_BYTES: u64 = 4096
+
+/// How far a browser's clock may be from the server's before the server's time is used, in
+/// milliseconds (one day).
+pub const MAX_CLOCK_SKEW_MS: i64 = 86_400_000
+
+/// The script a site includes with `<script defer src="https://stats.example.com/a.js"></script>`.
+/// It posts the path and the referrer of each page view to `/e` on the server it was loaded
+/// from, including `history.pushState` navigations. It sets no cookies and stores nothing in
+/// the browser. Referrers from the same site are sent as "". Of the page's query string, only
+/// the UTM parameters are sent. `bloodAnalytics.track("signup")` records a custom event.
+pub const SNIPPET: str = r#"(function () {
+  var s = document.currentScript;
+  if (!s) return;
+  var url = new URL(s.src).origin + "/e";
+  var keys = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
+  var last = null;
+  var first = true;
+  function utm() {
+    var q = new URLSearchParams(location.search), out = [];
+    keys.forEach(function (k) { var v = q.get(k); if (v) out.push(k + "=" + encodeURIComponent(v)); });
+    return out.length ? "?" + out.join("&") : "";
+  }
+  function send() {
+    var p = location.pathname;
+    if (p === last) return;
+    last = p;
+    var r = first ? document.referrer : "";
+    first = false;
+    try { if (r && new URL(r).host === location.host) r = ""; } catch (e) { r = ""; }
+    post({ p: p + utm(), r: r, t: Date.now() });
+  }
+  function post(data) {
+    var body = JSON.stringify(data);
+    if (navigator.sendBeacon && navigator.sendBeacon(url, body)) return;
+    fetch(url, { method: "POST", body: body, keepalive: true, mode: "no-cors" });
+  }
+  window.bloodAnalytics = {
+    track: function (name) {
+      if (typeof name === "string" && name) post({ n: name, p: location.pathname + utm(), t: Date.now() });
+    }
+  };
+  send();
+  var push = history.pushState;
+  history.pushState = function () { push.apply(this, arguments); send(); };
+  addEventListener("popstate", send);
+})();
+"#
+
+/// Where events are stored and, when set, the token the report pages require.
+pub struct Config {
+    pub data_path: str,
+    pub report_token: Option<str>,
+}
+
+/// One pageview or custom event as the snippet sends it: path, referrer URL, the browser's Unix
+/// time in ms, and a custom event's name ("" or absent for a pageview).
+@derive(std.Json)
+pub struct Beacon {
+    pub p: str,
+    pub r: str = "",
+    pub t: i64 = 0,
+    pub n: str = "",
+}
+
+/// The event to store for `b`, received at server time `now_ms`. The browser's time is kept
+/// when it is within [[MAX_CLOCK_SKEW_MS]] of the server's; otherwise the server's time is used.
+pub fn event_from(b: Beacon, now_ms: i64) -> Event {
+    let skew: i64 = if b.t > now_ms { b.t - now_ms } else { now_ms - b.t }
+    let ts: i64 = if b.t > 0 && skew <= MAX_CLOCK_SKEW_MS { b.t } else { now_ms }
+    Event {
+        ts_ms: ts,
+        path: clean_path(b.p),
+        referrer: referrer_host(b.r),
+        utm: utm_from(b.p),
+        name: clean_field(b.n.trim(), MAX_EVENT_NAME_BYTES),
+    }
+}
+
+/// Whether a User-Agent looks like a crawler, bot or scripted HTTP client rather than a
+/// browser: it contains, ignoring case, a piece that common crawlers and HTTP tools send.
+pub fn looks_like_bot(user_agent: str) -> bool {
+    let ua: str = std.text.ascii_lower_str(user_agent)
+    let markers: Vec<str> = ["bot", "spider", "crawl", "slurp", "curl", "wget", "python-requests", "python-urllib", "go-http-client", "scrapy"]
+    for m in markers {
+        if ua.contains(m) { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+priv struct ErrorBody {
+    error: str,
+}
+
+priv fn error_json(status: u16, message: str) -> http.Response {
+    http.Response.json(status, ErrorBody { error: message.clone() }).with_header("cache-control", "no-store")
+}
+
+priv fn query_pairs(req: http.Request) -> Vec<(str, str)> {
+    let q: str = std.text.from_utf8_slice(req.query()) ?? ""
+    http.Form.parse(q)
+}
+
+/// Whether `req` may read reports: always when no token is configured, else when it sends the
+/// token as `Authorization: Bearer <token>` or a `token` query parameter.
+priv fn authorized(req: http.Request, pairs: [(str, str)], token: Option<str>) -> bool {
+    let .Some(want) = token else { return true }
+    let got: str = req.bearer() ?? (http.Form.get_cloned(pairs, "token") ?? "")
+    got.len() == want.len() && std.crypto.ct_eq(std.bytes.of_str(got), std.bytes.of_str(want))
+}
+
+/// The analytics server: serves the snippet, stores pageviews and answers reports.
+pub layer Collector(move cfg: Config): http.App needs { std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/a.js", 0)?
+        b.add(.Post, "/e", 1)?
+        b.add(.Get, "/api/report", 2)?
+        b.add(.Get, "/report", 3)?
+        b.add(.Get, "/", 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let now_ms: i64 = std.time.wall_ns() / 1_000_000
+        match req.route_id() {
+            0 => http.Response.text(200, SNIPPET.clone())
+                .with_content_type("text/javascript; charset=utf-8")
+                .with_header("cache-control", "public, max-age=3600"),
+            1 => {
+                let body: [u8] = req.body_bytes()
+                if body.len() > MAX_BEACON_BYTES { return http.Response.status(413) }
+                // Bots get the same answer as browsers, but nothing is stored, the user agent included.
+                if looks_like_bot(req.header("user-agent") ?? "") {
+                    return http.Response.no_content().with_header("cache-control", "no-store")
+                }
+                let text: str = std.text.from_utf8_slice(body) ?? ""
+                let beacon: Beacon = std.json.decode<Beacon>(text) catch {
+                    std.json.Bad { .. } => return error_json(400, "expected JSON like {\"p\":\"/pricing\",\"r\":\"\"}"),
+                }
+                append_event(cfg.data_path, event_from(beacon, now_ms)) catch {
+                    std.sys.IoError { kind, .. } => return error_json(500, "could not store the event: $kind"),
+                }
+                http.Response.no_content().with_header("cache-control", "no-store")
+            }
+            4 => http.Response.status(302).with_header("location", "/report"),
+            route => {
+                let pairs: Vec<(str, str)> = query_pairs(req)
+                if !authorized(req, pairs, cfg.report_token) { return error_json(401, "missing or wrong token") }
+                let range: Range = resolve_range(
+                    http.Form.get_cloned(pairs, "from"),
+                    http.Form.get_cloned(pairs, "to"),
+                    day_of(now_ms),
+                ) catch {
+                    BadRange { reason } => return error_json(400, reason),
+                }
+                let events: Vec<Event> = load_events(cfg.data_path) catch {
+                    std.sys.IoError { kind, .. } => return error_json(500, "could not read the event store: $kind"),
+                    std.Malformed { .. } => return error_json(500, "the event store is not UTF-8 text"),
+                }
+                let report: Report = build_report(events, range)
+                if route == 2 {
+                    http.Response.json(200, report).with_header("cache-control", "no-store")
+                } else {
+                    let token: str = http.Form.get_cloned(pairs, "token") ?? ""
+                    http.Response.text(200, render_html(report, token))
+                        .with_content_type("text/html; charset=utf-8")
+                        .with_header("cache-control", "no-store")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,154 @@
+namespace analytics
+
+// 2026-12-26T12:00:00Z in Unix milliseconds.
+const NOON_MS: i64 = 1_798_286_400_000
+
+priv layer FixedClock(ms: i64): std.sys.Clock {
+    fn now() -> u64 { (ms * 1_000_000).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: ms * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+fn body_text(r: http.Response) -> str {
+    std.text.from_utf8_slice(r.body.as_bytes()) ?? ""
+}
+
+fn no_token() -> Config {
+    Config { data_path: "/events.tsv", report_token: .None }
+}
+
+test "ingest stores a cleaned pageview" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        let beacon = r#"{"p":"/pricing?utm_source=mail","r":"https://www.News.test/item?id=7","t":1798286399000}"#
+        let r = http.call(.Post, "/e", "Content-Type: text/plain", beacon)
+        assert r.status == 204
+        assert r.header("set-cookie").is_none()
+        // A browser clock days off is replaced by the server's.
+        let late = http.call(.Post, "/e", "", r#"{"p":"/","t":5}"#)
+        assert late.status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored == "1798286399000\t/pricing\tnews.test\tmail\t\t\t\t\t\n1798286400000\t/\t\t\t\t\t\t\t\n"
+    }
+}
+
+test "ingest keeps utm parameters and drops the rest of the query" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        let beacon = r#"{"p":"/sale?email=ada%40example.com&utm_source=news&utm_medium=email&utm_campaign=winter&utm_content=hero&utm_term=boots&gclid=abc"}"#
+        assert http.call(.Post, "/e", "", beacon).status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored == "1798286400000\t/sale\t\tnews\temail\twinter\thero\tboots\t\n"
+        assert !stored.contains("ada") && !stored.contains("abc")
+        let json = body_text(http.call(.Get, "/api/report"))
+        assert json.contains(r#""top_campaigns":[{"campaign":"winter","pageviews":1}]"#)
+    }
+}
+
+test "user agents of crawlers and http tools look like bots" {
+    assert looks_like_bot("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+    assert looks_like_bot("Mozilla/5.0 (compatible; YandexSpider/3.0)")
+    assert looks_like_bot("CCBot/2.0 (https://commoncrawl.org/faq/)")
+    assert looks_like_bot("Mozilla/5.0 (compatible; Yahoo! Slurp)")
+    assert looks_like_bot("curl/8.5.0")
+    assert looks_like_bot("Wget/1.21.4")
+    assert looks_like_bot("python-requests/2.31.0")
+    assert !looks_like_bot("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15")
+    assert !looks_like_bot("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0")
+    assert !looks_like_bot("")
+}
+
+test "ingest ignores bots and never stores the user agent" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        let bot = http.call(.Post, "/e", "User-Agent: Mozilla/5.0 (compatible; bingbot/2.0)", r#"{"p":"/bot"}"#)
+        assert bot.status == 204
+        assert http.call(.Post, "/e", "User-Agent: python-requests/2.31.0", r#"{"p":"/script"}"#).status == 204
+        assert !std.sys.Fs.exists("/events.tsv")?
+        let browser = "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0"
+        assert http.call(.Post, "/e", browser, r#"{"p":"/human"}"#).status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored == "1798286400000\t/human\t\t\t\t\t\t\t\n"
+    }
+}
+
+test "custom events are stored by name and counted apart from pageviews" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        assert http.call(.Post, "/e", "", r#"{"p":"/pricing"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"n":" signup ","p":"/pricing"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"n":"signup","p":"/"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"n":"download\tpdf","p":"/docs"}"#).status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored.contains("1798286400000\t/pricing\t\t\t\t\t\t\tsignup\n")
+        let report = std.json.decode<Report>(body_text(http.call(.Get, "/api/report")))?
+        assert report.pageviews == 1
+        assert report.top_pages == [PageCount { path: "/pricing", pageviews: 1 }]
+        assert report.events == [
+            EventCount { name: "signup", count: 2 },
+            EventCount { name: "downloadpdf", count: 1 },
+        ]
+        let page = body_text(http.call(.Get, "/report"))
+        assert page.contains("<td>signup</td><td class=n>2</td>")
+    }
+}
+
+test "ingest refuses bodies that are not pageviews" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        assert http.call(.Post, "/e", "", "not json").status == 400
+        assert http.call(.Post, "/e", "", r#"{"r":"https://x.test/"}"#).status == 400
+        assert http.call(.Get, "/e").status == 405
+        assert !std.sys.Fs.exists("/events.tsv")?
+    }
+}
+
+test "the json report covers the requested days" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        let day = 86_400_000
+        // Older history goes straight into the store; ingest would re-stamp it with today.
+        append_event("/events.tsv", Event { ts_ms: NOON_MS - 2 * day, path: "/old", referrer: "" })?
+        append_event("/events.tsv", Event { ts_ms: NOON_MS - day, path: "/", referrer: "" })?
+        assert http.call(.Post, "/e", "", r#"{"p":"/"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"p":"/blog"}"#).status == 204
+        let r = http.call(.Get, "/api/report?from=2026-12-25&to=2026-12-26")
+        assert r.status == 200
+        let report = std.json.decode<Report>(body_text(r))?
+        assert report.pageviews == 3
+        assert report.days == [
+            DayCount { date: "2026-12-25", pageviews: 1 },
+            DayCount { date: "2026-12-26", pageviews: 2 },
+        ]
+        assert report.top_pages == [
+            PageCount { path: "/", pageviews: 2 },
+            PageCount { path: "/blog", pageviews: 1 },
+        ]
+        assert http.call(.Get, "/api/report?from=2026-12-27&to=2026-12-26").status == 400
+    }
+}
+
+test "the html report and snippet are served" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        assert http.call(.Post, "/e", "", r#"{"p":"/hello"}"#).status == 204
+        let page = http.call(.Get, "/report")
+        assert page.status == 200
+        assert page.content_type.starts_with("text/html")
+        assert body_text(page).contains("<td>/hello</td><td class=n>1</td>")
+        let js = http.call(.Get, "/a.js")
+        assert js.status == 200 && js.content_type.starts_with("text/javascript")
+        assert body_text(js).contains("sendBeacon")
+        assert body_text(js).contains("window.bloodAnalytics")
+        assert !body_text(js).contains("cookie")
+    }
+}
+
+test "a configured token guards the reports" {
+    let cfg = Config { data_path: "/events.tsv", report_token: .Some("s3cret") }
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(cfg) } {
+        assert http.call(.Get, "/api/report").status == 401
+        assert http.call(.Get, "/api/report?token=nope").status == 401
+        assert http.call(.Get, "/api/report?token=s3cret").status == 200
+        assert http.call(.Get, "/report", "Authorization: Bearer s3cret").status == 200
+        // The date form keeps the token so the next range still loads.
+        let page = body_text(http.call(.Get, "/report?token=s3cret"))
+        assert page.contains("<input type=hidden name=token value=\"s3cret\">")
+        // Ingest stays open so any page can report a view.
+        assert http.call(.Post, "/e", "", r#"{"p":"/"}"#).status == 204
+    }
+}
