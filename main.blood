@@ -1,0 +1,44 @@
+namespace analytics
+
+/// Settings read from the environment:
+///
+/// - `ANALYTICS_PORT`: port to listen on (default 8787)
+/// - `ANALYTICS_BIND`: `127.0.0.1` (default) or `0.0.0.0` for every interface
+/// - `ANALYTICS_DATA`: event file path (default `analytics-events.tsv`)
+/// - `ANALYTICS_REPORT_TOKEN`: when set, the reports require this token
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let port_text: str = std.sys.Env.var("ANALYTICS_PORT") ?? "8787"
+        let port: u64 = std.num.parse_u64(port_text) ?? 0
+        if port == 0 || port > 65_535 {
+            std.sys.Stdio.eprintln("analytics: ANALYTICS_PORT must be a port number from 1 to 65535")
+            return 2
+        }
+        let bind: str = std.sys.Env.var("ANALYTICS_BIND") ?? "127.0.0.1"
+        let addr: u32 = if bind == "127.0.0.1" {
+            http.LOOPBACK
+        } else if bind == "0.0.0.0" {
+            http.ANY_ADDR
+        } else {
+            std.sys.Stdio.eprintln("analytics: ANALYTICS_BIND must be 127.0.0.1 or 0.0.0.0")
+            return 2
+        }
+        let data_path: str = std.sys.Env.var("ANALYTICS_DATA") ?? "analytics-events.tsv"
+        let token: Option<str> = match std.sys.Env.var("ANALYTICS_REPORT_TOKEN") {
+            .Some(t) if !t.is_empty() => .Some(t),
+            _ => .None,
+        }
+        let guarded: str = if token.is_some() { " (token required)" } else { "" }
+        let cfg = Config { data_path: data_path.clone(), report_token: token }
+        provide { Collector(cfg) } {
+            let listener = http.listen_on(addr, port.to_u16())?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            std.sys.Stdio.eprintln("analytics: listening on http://$bind:$port, storing events in $data_path")
+            std.sys.Stdio.eprintln("analytics: snippet at /a.js, report at /report$guarded")
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        }
+    }
+    0
+}
