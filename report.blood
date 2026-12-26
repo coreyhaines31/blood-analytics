@@ -6,7 +6,7 @@ pub const DAY_MS: i64 = 86_400_000
 /// The most days one report may cover.
 pub const MAX_RANGE_DAYS: i64 = 366
 
-/// How many top pages and referrers a report lists.
+/// How many top pages, referrers and event names a report lists.
 pub const TOP_N: u64 = 10
 
 /// An inclusive range of UTC days, as day numbers from 1970-01-01.
@@ -40,8 +40,15 @@ pub struct ReferrerCount {
     pub pageviews: u64,
 }
 
+@derive(std.Json, Eq, Show)
+pub struct EventCount {
+    pub name: str,
+    pub count: u64,
+}
+
 /// Pageviews in a date range: the total, one count per day (including empty days), and the
-/// most viewed pages and referring hosts, most views first.
+/// most viewed pages and referring hosts, most views first. Custom events are counted apart,
+/// by name, most frequent first.
 @derive(std.Json, Eq, Show)
 pub struct Report {
     pub from: str,
@@ -50,6 +57,7 @@ pub struct Report {
     pub days: Vec<DayCount>,
     pub top_pages: Vec<PageCount>,
     pub top_referrers: Vec<ReferrerCount>,
+    pub events: Vec<EventCount>,
 }
 
 /// The UTC day number of a Unix millisecond timestamp.
@@ -120,9 +128,15 @@ pub fn build_report(events: [Event], range: Range) -> Report {
     let page_counts: Map<str, u64> = Map.new()
     let ref_keys: Vec<str> = []
     let ref_counts: Map<str, u64> = Map.new()
+    let name_keys: Vec<str> = []
+    let name_counts: Map<str, u64> = Map.new()
     for e in events {
         let day: i64 = day_of(e.ts_ms)
         if day < range.first_day || day > range.last_day { continue }
+        if !e.name.is_empty() {
+            bump(mut name_keys, mut name_counts, e.name)
+            continue
+        }
         let i: u64 = (day - range.first_day).to_u64()
         per_day[i] = per_day[i] + 1
         total += 1
@@ -141,6 +155,10 @@ pub fn build_report(events: [Event], range: Range) -> Report {
     for (host, n) in top(ref_keys, ref_counts) {
         top_referrers.push(ReferrerCount { referrer: host.clone(), pageviews: n })
     }
+    let named: Vec<EventCount> = []
+    for (name, n) in top(name_keys, name_counts) {
+        named.push(EventCount { name: name.clone(), count: n })
+    }
     Report {
         from: format_day(range.first_day),
         to: format_day(range.last_day),
@@ -148,6 +166,7 @@ pub fn build_report(events: [Event], range: Range) -> Report {
         days,
         top_pages,
         top_referrers,
+        events: named,
     }
 }
 
@@ -221,6 +240,16 @@ pub fn render_html(r: Report, token: str) -> str {
         out.push("<table>\n")
         let max: u64 = r.top_referrers[0].pageviews
         for x in r.top_referrers { out.push(bar_row(x.referrer, x.pageviews, max)) }
+        out.push("</table>\n")
+    }
+
+    out.push("<h2>Events</h2>\n")
+    if r.events.is_empty() {
+        out.push("<p class=empty>No custom events in this range.</p>\n")
+    } else {
+        out.push("<table>\n")
+        let max: u64 = r.events[0].count
+        for x in r.events { out.push(bar_row(x.name, x.count, max)) }
         out.push("</table>\n")
     }
 

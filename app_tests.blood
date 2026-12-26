@@ -28,7 +28,7 @@ test "ingest stores a cleaned pageview" {
         let late = http.call(.Post, "/e", "", r#"{"p":"/","t":5}"#)
         assert late.status == 204
         let stored = std.sys.Fs.read_text("/events.tsv")?
-        assert stored == "1798286399000\t/pricing\tnews.test\tmail\t\t\t\t\n1798286400000\t/\t\t\t\t\t\t\n"
+        assert stored == "1798286399000\t/pricing\tnews.test\tmail\t\t\t\t\t\n1798286400000\t/\t\t\t\t\t\t\t\n"
     }
 }
 
@@ -37,7 +37,7 @@ test "ingest keeps utm parameters and drops the rest of the query" {
         let beacon = r#"{"p":"/sale?email=ada%40example.com&utm_source=news&utm_medium=email&utm_campaign=winter&utm_content=hero&utm_term=boots&gclid=abc"}"#
         assert http.call(.Post, "/e", "", beacon).status == 204
         let stored = std.sys.Fs.read_text("/events.tsv")?
-        assert stored == "1798286400000\t/sale\t\tnews\temail\twinter\thero\tboots\n"
+        assert stored == "1798286400000\t/sale\t\tnews\temail\twinter\thero\tboots\t\n"
         assert !stored.contains("ada") && !stored.contains("abc")
     }
 }
@@ -64,7 +64,27 @@ test "ingest ignores bots and never stores the user agent" {
         let browser = "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0"
         assert http.call(.Post, "/e", browser, r#"{"p":"/human"}"#).status == 204
         let stored = std.sys.Fs.read_text("/events.tsv")?
-        assert stored == "1798286400000\t/human\t\t\t\t\t\t\n"
+        assert stored == "1798286400000\t/human\t\t\t\t\t\t\t\n"
+    }
+}
+
+test "custom events are stored by name and counted apart from pageviews" {
+    provide { std.sys.MemFs, FixedClock(NOON_MS), Collector(no_token()) } {
+        assert http.call(.Post, "/e", "", r#"{"p":"/pricing"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"n":" signup ","p":"/pricing"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"n":"signup","p":"/"}"#).status == 204
+        assert http.call(.Post, "/e", "", r#"{"n":"download\tpdf","p":"/docs"}"#).status == 204
+        let stored = std.sys.Fs.read_text("/events.tsv")?
+        assert stored.contains("1798286400000\t/pricing\t\t\t\t\t\t\tsignup\n")
+        let report = std.json.decode<Report>(body_text(http.call(.Get, "/api/report")))?
+        assert report.pageviews == 1
+        assert report.top_pages == [PageCount { path: "/pricing", pageviews: 1 }]
+        assert report.events == [
+            EventCount { name: "signup", count: 2 },
+            EventCount { name: "downloadpdf", count: 1 },
+        ]
+        let page = body_text(http.call(.Get, "/report"))
+        assert page.contains("<td>signup</td><td class=n>2</td>")
     }
 }
 
@@ -111,6 +131,7 @@ test "the html report and snippet are served" {
         let js = http.call(.Get, "/a.js")
         assert js.status == 200 && js.content_type.starts_with("text/javascript")
         assert body_text(js).contains("sendBeacon")
+        assert body_text(js).contains("window.bloodAnalytics")
         assert !body_text(js).contains("cookie")
     }
 }

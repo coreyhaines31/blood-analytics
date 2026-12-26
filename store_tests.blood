@@ -28,8 +28,9 @@ test "store lines round trip and skip junk" {
         referrer: "news.test",
         utm: Utm { source: "news", medium: "", campaign: "winter", content: "", term: "boots" },
     }
-    let text: str = "${encode_line(a)}garbage\n12\t/x\n${encode_line(b)}-5\t/y\t\n1\t/\t\t\t\t\t\t\t\textra\n"
-    assert parse_events(text) == [a, b]
+    let c = Event { ts_ms: 1_766_880_000_001, path: "/pricing", referrer: "", name: "signup" }
+    let text: str = "${encode_line(a)}garbage\n12\t/x\n${encode_line(b)}-5\t/y\t\n1\t/\t\t\t\t\t\t\t\t\textra\n${encode_line(c)}"
+    assert parse_events(text) == [a, b, c]
 }
 
 test "lines written before utm columns still load" {

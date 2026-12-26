@@ -11,7 +11,7 @@ pub const MAX_CLOCK_SKEW_MS: i64 = 86_400_000
 /// It posts the path and the referrer of each page view to `/e` on the server it was loaded
 /// from, including `history.pushState` navigations. It sets no cookies and stores nothing in
 /// the browser. Referrers from the same site are sent as "". Of the page's query string, only
-/// the UTM parameters are sent.
+/// the UTM parameters are sent. `bloodAnalytics.track("signup")` records a custom event.
 pub const SNIPPET: str = r#"(function () {
   var s = document.currentScript;
   if (!s) return;
@@ -31,10 +31,18 @@ pub const SNIPPET: str = r#"(function () {
     var r = first ? document.referrer : "";
     first = false;
     try { if (r && new URL(r).host === location.host) r = ""; } catch (e) { r = ""; }
-    var body = JSON.stringify({ p: p + utm(), r: r, t: Date.now() });
+    post({ p: p + utm(), r: r, t: Date.now() });
+  }
+  function post(data) {
+    var body = JSON.stringify(data);
     if (navigator.sendBeacon && navigator.sendBeacon(url, body)) return;
     fetch(url, { method: "POST", body: body, keepalive: true, mode: "no-cors" });
   }
+  window.bloodAnalytics = {
+    track: function (name) {
+      if (typeof name === "string" && name) post({ n: name, p: location.pathname + utm(), t: Date.now() });
+    }
+  };
   send();
   var push = history.pushState;
   history.pushState = function () { push.apply(this, arguments); send(); };
@@ -48,12 +56,14 @@ pub struct Config {
     pub report_token: Option<str>,
 }
 
-/// One pageview as the snippet sends it: path, referrer URL and the browser's Unix time in ms.
+/// One pageview or custom event as the snippet sends it: path, referrer URL, the browser's Unix
+/// time in ms, and a custom event's name ("" or absent for a pageview).
 @derive(std.Json)
 pub struct Beacon {
     pub p: str,
     pub r: str = "",
     pub t: i64 = 0,
+    pub n: str = "",
 }
 
 /// The event to store for `b`, received at server time `now_ms`. The browser's time is kept
@@ -61,7 +71,13 @@ pub struct Beacon {
 pub fn event_from(b: Beacon, now_ms: i64) -> Event {
     let skew: i64 = if b.t > now_ms { b.t - now_ms } else { now_ms - b.t }
     let ts: i64 = if b.t > 0 && skew <= MAX_CLOCK_SKEW_MS { b.t } else { now_ms }
-    Event { ts_ms: ts, path: clean_path(b.p), referrer: referrer_host(b.r), utm: utm_from(b.p) }
+    Event {
+        ts_ms: ts,
+        path: clean_path(b.p),
+        referrer: referrer_host(b.r),
+        utm: utm_from(b.p),
+        name: clean_field(b.n.trim(), MAX_EVENT_NAME_BYTES),
+    }
 }
 
 /// Whether a User-Agent looks like a crawler, bot or scripted HTTP client rather than a

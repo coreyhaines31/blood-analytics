@@ -19,14 +19,19 @@ pub struct Utm {
     pub term: str = "",
 }
 
-/// One stored pageview: when it happened (Unix milliseconds, UTC), the page's path, the host
-/// of the page that linked to it ("" for direct visits), and the page URL's UTM parameters.
+/// The longest custom event name kept, in bytes.
+pub const MAX_EVENT_NAME_BYTES: u64 = 64
+
+/// One stored event: when it happened (Unix milliseconds, UTC), the page's path, the host of
+/// the page that linked to it ("" for direct visits), the page URL's UTM parameters, and the
+/// name of a custom event such as "signup" ("" for a pageview).
 @derive(Eq, Show)
 pub struct Event {
     pub ts_ms: i64,
     pub path: str,
     pub referrer: str,
     pub utm: Utm = Utm {},
+    pub name: str = "",
 }
 
 /// Drops control characters (which include the tab and newline the store uses as separators)
@@ -111,13 +116,13 @@ pub fn referrer_host(raw: str) -> str {
 /// The fewest and most tab-separated fields a store line has. Lines written before a field
 /// was added have fewer; the missing trailing fields read as "".
 priv const MIN_FIELDS: u64 = 3
-priv const MAX_FIELDS: u64 = 8
+priv const MAX_FIELDS: u64 = 9
 
 /// The store's line for `e`:
-/// `ts_ms<TAB>path<TAB>referrer<TAB>utm_source<TAB>utm_medium<TAB>utm_campaign<TAB>utm_content<TAB>utm_term<LF>`.
+/// `ts_ms<TAB>path<TAB>referrer<TAB>utm_source<TAB>utm_medium<TAB>utm_campaign<TAB>utm_content<TAB>utm_term<TAB>name<LF>`.
 pub fn encode_line(e: Event) -> str {
     let u = e.utm
-    "${e.ts_ms}\t${e.path}\t${e.referrer}\t${u.source}\t${u.medium}\t${u.campaign}\t${u.content}\t${u.term}\n"
+    "${e.ts_ms}\t${e.path}\t${e.referrer}\t${u.source}\t${u.medium}\t${u.campaign}\t${u.content}\t${u.term}\t${e.name}\n"
 }
 
 /// The events in a store file's text, in file order. Lines that do not parse (for example a
@@ -140,6 +145,7 @@ pub fn parse_events(text: str) -> Vec<Event> {
                 content: parts.get_cloned(6) ?? "",
                 term: parts.get_cloned(7) ?? "",
             },
+            name: parts.get_cloned(8) ?? "",
         })
     }
     out
