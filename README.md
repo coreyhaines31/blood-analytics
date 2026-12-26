@@ -150,6 +150,24 @@ Lines written by earlier versions, with only the first three fields, still load.
 
 This is a small self-hosted collector. For a hosted analytics product, see [TracerKit](https://tracerkit.com). If you need marketing attribution, see [Headstream](https://headstream.app). [Magister](https://magistermarketing.com/) is a marketing agent platform that gives AI agents marketing context and tools.
 
+## Other Blood primitives
+
+Other small open-source tools in the same set of Blood primitives:
+
+- [blood-seo-crawler](https://github.com/coreyhaines31/blood-seo-crawler): crawls a site and reports SEO problems
+- [blood-forms](https://github.com/coreyhaines31/blood-forms): a single-binary endpoint that stores HTML form submissions
+- [blood-links](https://github.com/coreyhaines31/blood-links): a short-link and UTM redirector with click reports
+- [blood-email-verifier](https://github.com/coreyhaines31/blood-email-verifier): checks whether an email address can receive mail
+- [blood-sitemap](https://github.com/coreyhaines31/blood-sitemap): checks sitemaps and robots.txt, and generates sitemaps
+- [blood-structured-data](https://github.com/coreyhaines31/blood-structured-data): checks a page's JSON-LD structured data
+- [blood-og-image](https://github.com/coreyhaines31/blood-og-image): writes 1200x630 Open Graph PNG images
+- [blood-link-preview](https://github.com/coreyhaines31/blood-link-preview): reads a page's title, description, and Open Graph and Twitter tags
+- [blood-uptime](https://github.com/coreyhaines31/blood-uptime): checks a site's status, response time, and TLS certificate expiry
+- [blood-webhooks](https://github.com/coreyhaines31/blood-webhooks): stores incoming webhooks and forwards them with retries
+- [blood-invoice](https://github.com/coreyhaines31/blood-invoice): renders an invoice PDF from JSON
+- [blood-email-auth](https://github.com/coreyhaines31/blood-email-auth): checks a domain's SPF, DMARC, and DKIM records
+- [blood-llms-txt](https://github.com/coreyhaines31/blood-llms-txt): checks that a site's llms.txt exists and has the usual shape
+
 ## License
 
 [MIT](LICENSE)
