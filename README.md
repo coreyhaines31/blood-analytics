@@ -2,7 +2,7 @@
 
 A tiny self-hosted pageview collector, written in [Blood](https://github.com/anomalyco/blood). One small binary serves a JavaScript snippet, stores pageviews and named custom events in a local file, and shows a report of pageviews, top pages, top referrers, top UTM campaigns and event counts for any date range, as JSON or a plain HTML page.
 
-It is an open-source marketing primitive in the spirit of TracerKit: no accounts, no hosted service, no database, no third-party scripts.
+It is an open-source marketing primitive: no accounts, no hosted service, no database, no third-party scripts.
 
 > [!WARNING]
 > **Blood is early pre-alpha.** The language, its standard library and the `http` package change often, with no backward compatibility before 1.0. This project pins Blood **0.0.23**. Treat blood-analytics as an experiment, not production infrastructure.
@@ -148,7 +148,7 @@ Lines written by earlier versions, with only the first three fields, still load.
 
 ## Related
 
-This is a small self-hosted collector. For a hosted analytics product, see [TracerKit](https://tracerkit.com). If you need marketing attribution, see [Headstream](https://headstream.app). [Magister](https://magistermarketing.com/) is a marketing agent platform that gives AI agents marketing context and tools.
+This is a small self-hosted collector. For hosted web analytics and revenue attribution, see [Headstream](https://headstream.app). If you want a tag manager that keeps tracking scripts outside your codebase and checks that they fire, see [TracerKit](https://tracerkit.com). [Magister](https://magistermarketing.com/) is a marketing agent platform that gives AI agents marketing context and tools.
 
 ## Other Blood primitives
 
